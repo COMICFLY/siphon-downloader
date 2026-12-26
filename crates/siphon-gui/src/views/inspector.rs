@@ -455,7 +455,10 @@ pub fn view<'a>(
         .on_press(Message::ResumeTask(task.id))
     };
 
-    let actions_grid = column![
+    let is_rom_task = siphon_payload::is_rom_candidate_url_or_name(&task.filename)
+        || siphon_payload::is_rom_candidate_url_or_name(&task.resolved_url);
+
+    let mut actions_grid = column![
         row![
             primary_op,
             button(
@@ -516,6 +519,52 @@ pub fn view<'a>(
         .spacing(8),
     ]
     .spacing(8);
+
+    if is_rom_task {
+        let local_path = task.save_dir.join(&task.filename);
+        let (src, hdrs) = if task.status.is_finished() && local_path.is_file() {
+            (
+                local_path.to_string_lossy().to_string(),
+                std::collections::BTreeMap::new(),
+            )
+        } else {
+            (task.resolved_url.clone(), task.headers.clone())
+        };
+        let out_dir = Some(
+            task.save_dir
+                .join("rom_images")
+                .to_string_lossy()
+                .to_string(),
+        );
+        actions_grid = actions_grid.push(
+            button(
+                container(
+                    row![
+                        icon(IconKind::Firmware, 13.0, palette.accent),
+                        text("解析并选择性提取 ROM 镜像")
+                            .size(12)
+                            .font(FONT_MEDIUM)
+                            .wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+            )
+            .height(Length::Fixed(32.0))
+            .padding([0, 12])
+            .width(Length::Fill)
+            .style(outline_btn_style(palette))
+            .on_press(Message::OpenRomInspector {
+                source: src,
+                headers: hdrs,
+                output_dir: out_dir,
+            }),
+        );
+    }
 
     let mut logs_col = column![
         text(strings.logs_title())

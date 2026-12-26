@@ -1,0 +1,26 @@
+[package]
+name = "siphon-payload"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+tokio-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+sha2.workspace = true
+hex.workspace = true
+bzip2-rs.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+lzma-rust2.workspace = true
+ruzstd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+axum.workspace = true
+lzma-rust2 = { version = "0.26", features = ["encoder", "xz"] }

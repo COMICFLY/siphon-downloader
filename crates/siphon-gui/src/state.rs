@@ -6,11 +6,13 @@ use siphon_core::{
 };
 use siphon_engine_bt::{BtPortCheckReport, BtSessionStatusSnapshot};
 use siphon_engine_http::{FetchedRssFeed, SniffedWebItem, UpdateInfo};
+use siphon_payload::{PayloadExtractEvent, PayloadInspectInfo, PayloadPartitionMeta};
 use siphon_platform_win::{
     DetectedBrowser, DropEvent, FileIconBitmap, FileIconKey, IpcCommand, TrayAction, WinHookEvent,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,7 @@ pub enum NavSection {
     BitTorrent,
     Ed2k,
     Rss,
+    PayloadDumper,
     Scheduler,
     Rules,
     Plugins,
@@ -291,6 +294,9 @@ pub enum InputTarget {
     RssExclude,
     RssSaveDir,
     RssSearch,
+    PayloadSource,
+    PayloadOutputDir,
+    PayloadSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -537,6 +543,89 @@ pub struct RssDraft {
 }
 
 #[derive(Debug, Clone)]
+pub enum PayloadPartitionStatus {
+    Idle,
+    Queued,
+    Extracting {
+        done_ops: usize,
+        total_ops: usize,
+        bytes_fetched: u64,
+        total_download_bytes: u64,
+        speed_bps: u64,
+    },
+    Verifying,
+    Done {
+        output_path: PathBuf,
+        verified: Option<bool>,
+        elapsed_ms: u64,
+    },
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct PayloadPartitionRowState {
+    pub meta: PayloadPartitionMeta,
+    pub selected: bool,
+    pub status: PayloadPartitionStatus,
+}
+
+#[derive(Debug, Clone)]
+pub struct PayloadDumperState {
+    pub source_input: String,
+    pub custom_headers: BTreeMap<String, String>,
+    pub output_dir: String,
+    pub search: String,
+    pub images_only: bool,
+    pub concurrency: usize,
+    pub verify_sha256: bool,
+    pub inspecting: bool,
+    pub inspect_error: Option<String>,
+    pub info: Option<Arc<PayloadInspectInfo>>,
+    pub rows: Vec<PayloadPartitionRowState>,
+    pub extracting: bool,
+    pub cancelling: bool,
+    pub last_cancelled: bool,
+}
+
+impl PayloadDumperState {
+    pub fn new(default_output_dir: String) -> Self {
+        Self {
+            source_input: String::new(),
+            custom_headers: BTreeMap::new(),
+            output_dir: default_output_dir,
+            search: String::new(),
+            images_only: true,
+            concurrency: 4,
+            verify_sha256: true,
+            inspecting: false,
+            inspect_error: None,
+            info: None,
+            rows: Vec::new(),
+            extracting: false,
+            cancelling: false,
+            last_cancelled: false,
+        }
+    }
+
+    pub fn active_partition_count(&self) -> usize {
+        if !self.extracting {
+            return 0;
+        }
+        self.rows
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    PayloadPartitionStatus::Queued
+                        | PayloadPartitionStatus::Extracting { .. }
+                        | PayloadPartitionStatus::Verifying
+                )
+            })
+            .count()
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
     // Window & platform lifecycle
     WindowOpened(window::Id),
@@ -550,7 +639,6 @@ pub enum Message {
     ToggleMaximizeWindow,
     CloseWindow,
     FileDropped(PathBuf),
-    CursorMoved(window::Id, Point),
     ShortcutNewTask,
     ShortcutFocusQuickBar,
     ShortcutEscape,
@@ -835,6 +923,33 @@ pub enum Message {
     RssDownloadItem(Uuid, String),
     RssDownloadAllMatching(Option<Uuid>),
     RssMarkAllRead(Option<Uuid>),
+
+    // Android OTA / payload.bin Dumper workspace
+    PayloadSourceChanged(String),
+    PayloadPickLocalFile,
+    PayloadLocalFilePicked(Option<PathBuf>),
+    PayloadOutputDirChanged(String),
+    PayloadBrowseOutputDir,
+    PayloadOutputDirPicked(Option<PathBuf>),
+    PayloadOpenOutputDir,
+    PayloadSetConcurrency(usize),
+    PayloadToggleVerifySha256(bool),
+    PayloadInspect,
+    PayloadInspectFinished(std::result::Result<Arc<PayloadInspectInfo>, String>),
+    PayloadSearchChanged(String),
+    PayloadToggleImagesOnly(bool),
+    PayloadTogglePartition(String),
+    PayloadSelectAllVisible(bool),
+    PayloadSelectRootPreset,
+    PayloadStartExtract,
+    PayloadCancelExtract,
+    PayloadExtractEventReceived(PayloadExtractEvent),
+    PayloadRevealOutputFile(PathBuf),
+    OpenRomInspector {
+        source: String,
+        headers: BTreeMap<String, String>,
+        output_dir: Option<String>,
+    },
 
     // Plugins workspace
     ReloadPlugins,

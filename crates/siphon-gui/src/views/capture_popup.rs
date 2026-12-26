@@ -3,7 +3,7 @@ use crate::state::{CaptureAction, CapturePopupState, InputTarget, Message};
 use crate::theme::{
     FONT_MEDIUM, FONT_MONO, FONT_REGULAR, FONT_SEMIBOLD, SiphonPalette, checkbox_style,
     hairline_rule_style, input_style, outline_btn_style, panel_style, primary_btn_style,
-    window_ctrl_btn_style,
+    subtle_btn_style, window_ctrl_btn_style,
 };
 use iced::widget::{
     button, checkbox, column, container, image, mouse_area, row, rule, space, text, text_input,
@@ -119,7 +119,7 @@ pub fn view<'a>(
     match popup.supports_range {
         Some(true) => {
             badges_row = badges_row.push(meta_pill(
-                "支持断点续传".to_string(),
+                "断点续传".to_string(),
                 palette.ok,
                 palette.ok_soft,
                 palette,
@@ -135,7 +135,7 @@ pub fn view<'a>(
         }
         None if popup.probing => {
             badges_row = badges_row.push(meta_pill(
-                "探测源站中".to_string(),
+                "探测中".to_string(),
                 palette.text_muted,
                 palette.bg_input,
                 palette,
@@ -157,18 +157,21 @@ pub fn view<'a>(
         popup.headers.contains_key("Cookie") || popup.headers.contains_key("Referer");
     if has_auth_context {
         badges_row = badges_row.push(meta_pill(
-            "已携带浏览器凭证".to_string(),
+            "已携带凭证".to_string(),
             palette.text_secondary,
             palette.bg_input,
             palette,
         ));
     }
 
+    let is_rom_pkg = siphon_payload::is_rom_candidate_url_or_name(&popup.url)
+        || siphon_payload::is_rom_candidate_url_or_name(&popup.filename);
+
     let summary_card = container(
         row![
             file_icon_box,
             column![
-                container(badges_row).width(Length::Fill).clip(true),
+                badges_row.wrap(),
                 container(
                     text(&popup.url)
                         .size(12)
@@ -187,7 +190,6 @@ pub fn view<'a>(
     )
     .padding([12, 14])
     .width(Length::Fill)
-    .clip(true)
     .style(panel_style(palette.bg_card, Some(palette.hairline), 10.0));
 
     let filename_block = column![
@@ -226,11 +228,47 @@ pub fn view<'a>(
     ]
     .spacing(5);
 
-    let dir_block = column![
+    let mut dir_header = row![
         text("保存至目录")
             .size(12)
             .font(FONT_MEDIUM)
             .color(palette.text_secondary),
+        space::horizontal(),
+    ]
+    .align_y(Alignment::Center);
+
+    if is_rom_pkg && !popup.url.trim().is_empty() {
+        let out_dir = (!popup.save_dir.trim().is_empty()).then(|| {
+            std::path::PathBuf::from(popup.save_dir.trim())
+                .join("rom_images")
+                .to_string_lossy()
+                .to_string()
+        });
+        dir_header = dir_header.push(
+            button(
+                row![
+                    icon(IconKind::Firmware, 12.0, palette.accent),
+                    text("选择性提取包内镜像")
+                        .size(12)
+                        .font(FONT_MEDIUM)
+                        .wrapping(text::Wrapping::None)
+                        .color(palette.accent),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 8])
+            .style(subtle_btn_style(palette, false))
+            .on_press(Message::OpenRomInspector {
+                source: popup.url.clone(),
+                headers: popup.headers.clone(),
+                output_dir: out_dir,
+            }),
+        );
+    }
+
+    let dir_block = column![
+        dir_header,
         row![
             wrap_input(
                 text_input("选择保存路径", &popup.save_dir)

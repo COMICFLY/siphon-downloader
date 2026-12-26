@@ -6,6 +6,7 @@ members = [
     "crates/siphon-engine-hls",
     "crates/siphon-engine-bt",
     "crates/siphon-engine-ed2k",
+    "crates/siphon-payload",
     "crates/siphon-platform-win",
     "crates/siphon-gui",
     "crates/siphon-native-host",
@@ -13,7 +14,7 @@ members = [
 exclude = ["vendor/librqbit"]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 license = "MIT"
 
@@ -23,6 +24,7 @@ siphon-engine-http = { path = "crates/siphon-engine-http" }
 siphon-engine-hls = { path = "crates/siphon-engine-hls" }
 siphon-engine-bt = { path = "crates/siphon-engine-bt" }
 siphon-engine-ed2k = { path = "crates/siphon-engine-ed2k" }
+siphon-payload = { path = "crates/siphon-payload" }
 siphon-platform-win = { path = "crates/siphon-platform-win" }
 
 tokio = { version = "1.54", features = ["full"] }
@@ -48,6 +50,11 @@ md-5 = "0.10"
 blake3 = "1"
 hex = "0.4"
 regex = "1"
+bzip2-rs = "0.1"
+crc32fast = "1.5"
+flate2 = "1.1"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "optimization", "xz"] }
+ruzstd = "0.9"
 
 # GUI & Windows 11 integration (omit `web-colors` so Iced uses true linear sRGB gamma-corrected text anti-aliasing!)
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "thread-pool", "tokio", "canvas", "svg", "image-without-codecs", "advanced", "advanced-shaping"] }

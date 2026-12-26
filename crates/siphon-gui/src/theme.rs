@@ -111,20 +111,20 @@ impl SiphonPalette {
             bg_modal: Color::from_rgb8(0x16, 0x18, 0x1C),
             bg_overlay: Color::from_rgba8(0x05, 0x06, 0x08, 0.68),
 
-            hairline: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.025),
-            hairline_strong: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.065),
+            hairline: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.07),
+            hairline_strong: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.13),
 
             cta_bg: Color::from_rgb8(0xEC, 0xED, 0xF0),
             cta_bg_hover: Color::from_rgb8(0xFF, 0xFF, 0xFF),
-            cta_text: Color::from_rgb8(0x0F, 0x10, 0x12),
+            cta_text: Color::BLACK,
 
             accent: Color::from_rgb8(0x38, 0xBD, 0xF8),
             accent_bright: Color::from_rgb8(0x5E, 0xD3, 0xFA),
-            accent_soft: Color::from_rgba8(0x38, 0xBD, 0xF8, 0.08),
+            accent_soft: Color::from_rgba8(0x38, 0xBD, 0xF8, 0.12),
 
             text_primary: Color::from_rgb8(0xED, 0xED, 0xEF),
-            text_secondary: Color::from_rgb8(0x9A, 0x9C, 0xA6),
-            text_muted: Color::from_rgb8(0x6B, 0x6E, 0x78),
+            text_secondary: Color::from_rgb8(0xA4, 0xA6, 0xB0),
+            text_muted: Color::from_rgb8(0x84, 0x88, 0x94),
 
             ok: Color::from_rgb8(0x4C, 0xC3, 0x8A),
             warn: Color::from_rgb8(0xE5, 0xA9, 0x3B),
@@ -154,8 +154,8 @@ impl SiphonPalette {
             bg_modal: Color::from_rgb8(0xFF, 0xFF, 0xFF),
             bg_overlay: Color::from_rgba8(0x0F, 0x10, 0x14, 0.52),
 
-            hairline: Color::from_rgba8(0x00, 0x00, 0x00, 0.14),
-            hairline_strong: Color::from_rgba8(0x00, 0x00, 0x00, 0.24),
+            hairline: Color::from_rgba8(0x00, 0x00, 0x00, 0.08),
+            hairline_strong: Color::from_rgba8(0x00, 0x00, 0x00, 0.16),
 
             cta_bg: Color::from_rgb8(0x16, 0x17, 0x1A),
             cta_bg_hover: Color::from_rgb8(0x28, 0x2A, 0x30),
@@ -163,11 +163,11 @@ impl SiphonPalette {
 
             accent: Color::from_rgb8(0x02, 0x84, 0xC7),
             accent_bright: Color::from_rgb8(0x0E, 0xA5, 0xE9),
-            accent_soft: Color::from_rgba8(0x02, 0x84, 0xC7, 0.16),
+            accent_soft: Color::from_rgba8(0x02, 0x84, 0xC7, 0.11),
 
             text_primary: Color::from_rgb8(0x16, 0x17, 0x1A),
-            text_secondary: Color::from_rgb8(0x56, 0x58, 0x62),
-            text_muted: Color::from_rgb8(0x7C, 0x7F, 0x8A),
+            text_secondary: Color::from_rgb8(0x4E, 0x51, 0x5B),
+            text_muted: Color::from_rgb8(0x68, 0x6B, 0x76),
 
             ok: Color::from_rgb8(0x16, 0xA3, 0x4A),
             warn: Color::from_rgb8(0xD9, 0x77, 0x06),
@@ -367,12 +367,15 @@ pub fn nav_btn_style(
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let bg = if active {
+        let disabled = matches!(status, button::Status::Disabled);
+        let bg = if disabled {
+            Color::TRANSPARENT
+        } else if active {
             p.bg_raised
         } else {
             match status {
                 button::Status::Hovered => Color {
-                    a: if p.is_dark { 0.52 } else { 0.65 },
+                    a: if p.is_dark { 0.56 } else { 0.68 },
                     ..p.bg_raised
                 },
                 button::Status::Pressed => p.bg_raised,
@@ -381,19 +384,21 @@ pub fn nav_btn_style(
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: if active {
+            text_color: if disabled {
+                p.text_muted
+            } else if active {
                 p.text_primary
             } else {
                 p.text_secondary
             },
             border: Border {
-                color: if active {
+                color: if active && !disabled {
                     p.hairline
                 } else {
                     Color::TRANSPARENT
                 },
-                width: if active { 1.0 } else { 0.0 },
-                radius: 8.0.into(),
+                width: if active && !disabled { 1.0 } else { 0.0 },
+                radius: 6.0.into(),
             },
             shadow: Shadow::default(),
             snap: true,
@@ -410,18 +415,24 @@ pub fn subtle_btn_style(
 
 pub fn outline_btn_style(p: SiphonPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let bg = match status {
-            button::Status::Hovered => p.bg_raised,
-            button::Status::Pressed => p.bg_raised,
+            button::Status::Disabled => p.bg_input,
+            button::Status::Hovered | button::Status::Pressed => p.bg_raised,
             _ => p.bg_card,
         };
         let border_col = match status {
-            button::Status::Hovered => p.hairline_strong,
+            button::Status::Disabled => p.hairline,
+            button::Status::Hovered | button::Status::Pressed => p.hairline_strong,
             _ => p.hairline,
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: p.text_primary,
+            text_color: if disabled {
+                p.text_muted
+            } else {
+                p.text_primary
+            },
             border: Border {
                 color: border_col,
                 width: 1.0,
@@ -435,13 +446,10 @@ pub fn outline_btn_style(p: SiphonPalette) -> impl Fn(&Theme, button::Status) ->
 
 pub fn danger_btn_style(p: SiphonPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => p.err,
-            _ => p.err_soft,
-        };
-        let text = match status {
-            button::Status::Hovered | button::Status::Pressed => Color::WHITE,
-            _ => p.err,
+        let (bg, text) = match status {
+            button::Status::Disabled => (p.bg_input, p.text_muted),
+            button::Status::Hovered | button::Status::Pressed => (p.err, Color::WHITE),
+            _ => (p.err_soft, p.err),
         };
         button::Style {
             background: Some(Background::Color(bg)),
@@ -599,7 +607,7 @@ pub fn task_row_btn_style(
 pub fn input_style(p: SiphonPalette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     move |_, status| {
         let border_color = match status {
-            text_input::Status::Focused { .. } => p.hairline_strong,
+            text_input::Status::Focused { .. } => p.accent,
             text_input::Status::Hovered => p.hairline_strong,
             _ => p.hairline,
         };

@@ -3,9 +3,10 @@ use crate::icons::{IconKind, icon};
 use crate::state::{
     CaptureAction, CapturePopupState, ContextMenuState, DeleteConfirmState, DownloadPopupState,
     Ed2kSelectItem, ExtInstallModalState, InputTarget, Message, NavSection, NewTaskModalState,
-    P2pFileFilter, P2pSelectPopupState, P2pSelectTab, RssDraft, RuleDraft, ServerTestStatus,
-    SniffEntry, SniffFilterKind, SniffPopupState, TaskListFilterState, TorrentFilter,
-    TorrentSelectItem, TorrentSummary, UpdateCheckStatus, sort_tasks,
+    P2pFileFilter, P2pSelectPopupState, P2pSelectTab, PayloadDumperState, PayloadPartitionRowState,
+    PayloadPartitionStatus, RssDraft, RuleDraft, ServerTestStatus, SniffEntry, SniffFilterKind,
+    SniffPopupState, TaskListFilterState, TorrentFilter, TorrentSelectItem, TorrentSummary,
+    UpdateCheckStatus, sort_tasks,
 };
 use crate::theme::{
     FONT_MEDIUM, FONT_MONO, FONT_REGULAR, SiphonPalette, hairline_rule_style, modal_card_style,
@@ -40,6 +41,10 @@ use siphon_engine_hls::HlsEngine;
 use siphon_engine_http::{
     HttpEngine, check_for_updates, fetch_rss_feed, probe_urls_sizes, sniff_webpage_url,
 };
+use siphon_payload::{
+    PayloadExtractEvent, PayloadOrigin, extract_partitions, inspect_payload,
+    is_common_root_partition,
+};
 use siphon_platform_win::{
     BrowserCapturePayload, BrowserSniffPayload, DropEvent, FileIconKey, IpcCommand, TrayAction,
     TrayController, WinHookEvent, apply_win11_backdrop, deploy_browser_extension,
@@ -56,6 +61,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 struct SharedRuntime {
@@ -71,9 +77,40 @@ struct SharedRuntime {
     hook_rx: Mutex<Option<mpsc::UnboundedReceiver<WinHookEvent>>>,
     drop_tx: mpsc::UnboundedSender<DropEvent>,
     drop_rx: Mutex<Option<mpsc::UnboundedReceiver<DropEvent>>>,
+    payload_tx: mpsc::UnboundedSender<PayloadExtractEvent>,
+    payload_rx: Mutex<Option<mpsc::UnboundedReceiver<PayloadExtractEvent>>>,
 }
 
 static SHARED: OnceLock<Arc<SharedRuntime>> = OnceLock::new();
+static CURSOR_POSITIONS: OnceLock<Mutex<HashMap<window::Id, Point>>> = OnceLock::new();
+
+fn record_cursor_pos(id: window::Id, pos: Point) {
+    let map = CURSOR_POSITIONS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(id, pos);
+    }
+}
+
+fn read_cursor_pos(id: Option<window::Id>) -> Point {
+    let Some(id) = id else {
+        return Point::ORIGIN;
+    };
+    let Some(map) = CURSOR_POSITIONS.get() else {
+        return Point::ORIGIN;
+    };
+    map.lock()
+        .ok()
+        .and_then(|g| g.get(&id).copied())
+        .unwrap_or(Point::ORIGIN)
+}
+
+fn clear_cursor_pos(id: window::Id) {
+    if let Some(map) = CURSOR_POSITIONS.get()
+        && let Ok(mut guard) = map.lock()
+    {
+        guard.remove(&id);
+    }
+}
 
 pub fn init_shared_runtime() -> Arc<DownloadManager> {
     let shared = SHARED.get_or_init(|| {
@@ -119,6 +156,7 @@ pub fn init_shared_runtime() -> Arc<DownloadManager> {
 
         let (hook_tx, hook_rx) = mpsc::unbounded_channel();
         let (drop_tx, drop_rx) = mpsc::unbounded_channel();
+        let (payload_tx, payload_rx) = mpsc::unbounded_channel();
 
         Arc::new(SharedRuntime {
             manager,
@@ -133,6 +171,8 @@ pub fn init_shared_runtime() -> Arc<DownloadManager> {
             hook_rx: Mutex::new(Some(hook_rx)),
             drop_tx,
             drop_rx: Mutex::new(Some(drop_rx)),
+            payload_tx,
+            payload_rx: Mutex::new(Some(payload_rx)),
         })
     });
 
@@ -148,10 +188,6 @@ pub struct SiphonApp {
     window_id: Option<window::Id>,
     window_hwnd: Option<u64>,
     window_size: Size,
-    cursor_pos: Point,
-    capture_cursor_pos: Point,
-    sniff_cursor_pos: Point,
-    p2p_cursor_pos: Point,
     active_input: InputTarget,
     context_menu: Option<ContextMenuState>,
     drag_hovering: bool,
@@ -201,6 +237,10 @@ pub struct SiphonApp {
     rss_last_poll: HashMap<Uuid, std::time::Instant>,
     rss_search: String,
     rss_match_only: bool,
+
+    // Android OTA / payload.bin Dumper state
+    payload: PayloadDumperState,
+    payload_cancel: Option<CancellationToken>,
 
     // Scheduler runtime state
     sched_speed_kbps_input: String,
@@ -324,6 +364,11 @@ impl SiphonApp {
         let (main_id, open_main) = window::open(main_win_settings);
 
         let rss_cache = RssCache::load_or_default(manager.data_dir());
+        let payload_default_out = config
+            .default_save_dir
+            .join("payload_out")
+            .to_string_lossy()
+            .to_string();
 
         let mut app = Self {
             manager,
@@ -333,10 +378,6 @@ impl SiphonApp {
             window_id: Some(main_id),
             window_hwnd: None,
             window_size: Size::new(1340.0, 800.0),
-            cursor_pos: Point::ORIGIN,
-            capture_cursor_pos: Point::ORIGIN,
-            sniff_cursor_pos: Point::ORIGIN,
-            p2p_cursor_pos: Point::ORIGIN,
             active_input: InputTarget::QuickBar,
             context_menu: None,
             drag_hovering: false,
@@ -387,6 +428,8 @@ impl SiphonApp {
             rss_last_poll: HashMap::new(),
             rss_search: String::new(),
             rss_match_only: false,
+            payload: PayloadDumperState::new(payload_default_out),
+            payload_cancel: None,
             sched_speed_kbps_input,
             sched_last_start_day: None,
             sched_last_stop_day: None,
@@ -1301,29 +1344,6 @@ impl SiphonApp {
                     }
                 }
             }
-            Message::CursorMoved(id, pos) => {
-                if self
-                    .capture_popup
-                    .as_ref()
-                    .is_some_and(|p| p.window_id == Some(id))
-                {
-                    self.capture_cursor_pos = pos;
-                } else if self
-                    .sniff_popup
-                    .as_ref()
-                    .is_some_and(|p| p.window_id == Some(id))
-                {
-                    self.sniff_cursor_pos = pos;
-                } else if self
-                    .p2p_popup
-                    .as_ref()
-                    .is_some_and(|p| p.window_id == Some(id))
-                {
-                    self.p2p_cursor_pos = pos;
-                } else {
-                    self.cursor_pos = pos;
-                }
-            }
             Message::WindowCloseRequested(id) => {
                 if self
                     .capture_popup
@@ -1359,6 +1379,7 @@ impl SiphonApp {
                 }
             }
             Message::WindowClosed(id) => {
+                clear_cursor_pos(id);
                 if self
                     .capture_popup
                     .as_ref()
@@ -1407,6 +1428,23 @@ impl SiphonApp {
                 }
             }
             Message::FileDropped(path) => {
+                let is_payload_bin = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("payload.bin"));
+                let is_payload_page_file = self.active_nav == NavSection::PayloadDumper
+                    && path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| {
+                            e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("bin")
+                        });
+                if is_payload_bin || is_payload_page_file {
+                    self.active_nav = NavSection::PayloadDumper;
+                    self.payload.source_input = path.to_string_lossy().to_string();
+                    self.payload.inspect_error = None;
+                    return self.update(Message::PayloadInspect);
+                }
                 if path
                     .extension()
                     .and_then(|e| e.to_str())
@@ -1476,16 +1514,16 @@ impl SiphonApp {
             }
             Message::OpenInputContextMenu(target) => {
                 self.active_input = target;
-                let position = if matches!(
+                let target_win = if matches!(
                     target,
                     InputTarget::CaptureFilename | InputTarget::CaptureSaveDir
                 ) {
-                    self.capture_cursor_pos
+                    self.capture_popup.as_ref().and_then(|p| p.window_id)
                 } else if matches!(
                     target,
                     InputTarget::SniffPageUrl | InputTarget::SniffSearch | InputTarget::SniffSaveDir
                 ) {
-                    self.sniff_cursor_pos
+                    self.sniff_popup.as_ref().and_then(|p| p.window_id)
                 } else if matches!(
                     target,
                     InputTarget::P2pSourceInput
@@ -1493,10 +1531,11 @@ impl SiphonApp {
                         | InputTarget::P2pSearch
                         | InputTarget::P2pSaveDir
                 ) {
-                    self.p2p_cursor_pos
+                    self.p2p_popup.as_ref().and_then(|p| p.window_id)
                 } else {
-                    self.cursor_pos
+                    self.window_id
                 };
+                let position = read_cursor_pos(target_win);
                 self.context_menu = Some(ContextMenuState { target, position });
             }
             Message::CloseContextMenu => {
@@ -1920,10 +1959,36 @@ impl SiphonApp {
                 }
                 DropEvent::DroppedUrls(urls) => {
                     self.drag_hovering = false;
+                    if self.active_nav == NavSection::PayloadDumper
+                        && let Some(first) = urls.first()
+                        && (first.starts_with("http://") || first.starts_with("https://"))
+                    {
+                        self.payload.source_input = first.clone();
+                        self.payload.inspect_error = None;
+                        return self.update(Message::PayloadInspect);
+                    }
                     return self.handle_dropped_urls(urls);
                 }
                 DropEvent::DroppedFiles(paths) => {
                     self.drag_hovering = false;
+                    if let Some(payload_path) = paths.iter().find(|p| {
+                        let is_bin = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case("payload.bin"));
+                        let is_page_ota = self.active_nav == NavSection::PayloadDumper
+                            && p.extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| {
+                                    e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("bin")
+                                });
+                        is_bin || is_page_ota
+                    }) {
+                        self.active_nav = NavSection::PayloadDumper;
+                        self.payload.source_input = payload_path.to_string_lossy().to_string();
+                        self.payload.inspect_error = None;
+                        return self.update(Message::PayloadInspect);
+                    }
                     let mut urls = Vec::new();
                     for path in &paths {
                         if path
@@ -5097,6 +5162,375 @@ impl SiphonApp {
                 return self.save_config_async();
             }
 
+            // Android OTA / payload.bin / ROM ZIP Dumper workspace
+            Message::PayloadSourceChanged(v) => {
+                self.payload.source_input = v;
+                self.payload.custom_headers.clear();
+                self.payload.inspect_error = None;
+            }
+            Message::PayloadPickLocalFile => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("选择 Android ROM / OTA (.zip) 或 payload.bin")
+                            .add_filter("Android ROM / OTA / Payload", &["zip", "bin"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::PayloadLocalFilePicked,
+                );
+            }
+            Message::PayloadLocalFilePicked(Some(path)) => {
+                self.payload.source_input = path.to_string_lossy().to_string();
+                self.payload.custom_headers.clear();
+                self.payload.inspect_error = None;
+                return self.update(Message::PayloadInspect);
+            }
+            Message::PayloadLocalFilePicked(None) => {}
+            Message::PayloadOutputDirChanged(v) => {
+                self.payload.output_dir = v;
+            }
+            Message::PayloadBrowseOutputDir => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("选择分区镜像输出目录")
+                            .pick_folder()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::PayloadOutputDirPicked,
+                );
+            }
+            Message::PayloadOutputDirPicked(Some(dir)) => {
+                self.payload.output_dir = dir.to_string_lossy().to_string();
+            }
+            Message::PayloadOutputDirPicked(None) => {}
+            Message::PayloadOpenOutputDir => {
+                let dir = PathBuf::from(self.payload.output_dir.trim());
+                if !dir.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_folder(&dir);
+                }
+            }
+            Message::PayloadSetConcurrency(n) => {
+                if !self.payload.extracting {
+                    self.payload.concurrency = n.clamp(1, 16);
+                }
+            }
+            Message::PayloadToggleVerifySha256(v) => {
+                if !self.payload.extracting {
+                    self.payload.verify_sha256 = v;
+                }
+            }
+            Message::PayloadInspect => {
+                if self.payload.inspecting || self.payload.extracting {
+                    return Task::none();
+                }
+                let raw = self
+                    .payload
+                    .source_input
+                    .trim()
+                    .trim_matches('"')
+                    .trim()
+                    .to_string();
+                if raw.is_empty() {
+                    self.payload.inspect_error =
+                        Some("请先粘贴远程 OTA 直链或选择本地 .zip / payload.bin 文件".into());
+                    return Task::none();
+                }
+
+                let low = raw.to_ascii_lowercase();
+                let origin = if low.starts_with("http://") || low.starts_with("https://") {
+                    PayloadOrigin::RemoteUrl {
+                        url: raw,
+                        user_agent: self.config.user_agent.clone(),
+                        proxy_url: self.config.proxy_url.clone(),
+                        headers: self.payload.custom_headers.clone(),
+                    }
+                } else if low.starts_with("file://")
+                    && let Ok(parsed) = url::Url::parse(&raw)
+                    && let Ok(local_path) = parsed.to_file_path()
+                {
+                    PayloadOrigin::LocalFile(local_path)
+                } else {
+                    PayloadOrigin::LocalFile(PathBuf::from(raw))
+                };
+
+                self.payload.inspecting = true;
+                self.payload.inspect_error = None;
+                self.payload.last_cancelled = false;
+                self.payload.cancelling = false;
+
+                return Task::perform(
+                    async move {
+                        inspect_payload(origin)
+                            .await
+                            .map(Arc::new)
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::PayloadInspectFinished,
+                );
+            }
+            Message::PayloadInspectFinished(res) => {
+                self.payload.inspecting = false;
+                match res {
+                    Ok(info) => {
+                        let is_rom_zip = info.is_rom_zip_entries();
+                        let any_image = info.partitions.iter().any(|p| p.is_image);
+                        let any_root = info
+                            .partitions
+                            .iter()
+                            .any(|p| is_common_root_partition(&p.name));
+                        let select_all_fallback = !any_root && info.partitions.len() <= 4;
+                        let rows = info
+                            .partitions
+                            .iter()
+                            .map(|meta| {
+                                let is_root = is_common_root_partition(&meta.name);
+                                PayloadPartitionRowState {
+                                    meta: meta.clone(),
+                                    selected: is_root || select_all_fallback,
+                                    status: PayloadPartitionStatus::Idle,
+                                }
+                            })
+                            .collect();
+
+                        self.payload.images_only = is_rom_zip && any_image;
+                        self.payload.rows = rows;
+                        self.payload.info = Some(info);
+                        self.payload.inspect_error = None;
+                        self.payload.last_cancelled = false;
+                    }
+                    Err(err) => {
+                        self.payload.inspect_error = Some(err);
+                    }
+                }
+            }
+            Message::PayloadSearchChanged(q) => {
+                self.payload.search = q;
+            }
+            Message::PayloadToggleImagesOnly(v) => {
+                self.payload.images_only = v;
+            }
+            Message::PayloadTogglePartition(name) => {
+                if !self.payload.extracting
+                    && let Some(row) = self.payload.rows.iter_mut().find(|r| r.meta.name == name)
+                {
+                    row.selected = !row.selected;
+                }
+            }
+            Message::PayloadSelectAllVisible(flag) => {
+                if !self.payload.extracting {
+                    let q = self.payload.search.trim().to_ascii_lowercase();
+                    let is_rom_zip = self
+                        .payload
+                        .info
+                        .as_ref()
+                        .is_some_and(|i| i.is_rom_zip_entries());
+                    let has_imgs = self.payload.rows.iter().any(|r| r.meta.is_image);
+                    let only_imgs = is_rom_zip && self.payload.images_only && has_imgs;
+                    for r in &mut self.payload.rows {
+                        if only_imgs && !r.meta.is_image {
+                            continue;
+                        }
+                        if q.is_empty()
+                            || r.meta.display_filename.to_ascii_lowercase().contains(&q)
+                            || r.meta.name.to_ascii_lowercase().contains(&q)
+                            || r.meta.codecs.to_ascii_lowercase().contains(&q)
+                        {
+                            r.selected = flag;
+                        }
+                    }
+                }
+            }
+            Message::PayloadSelectRootPreset => {
+                if !self.payload.extracting {
+                    for r in &mut self.payload.rows {
+                        r.selected = is_common_root_partition(&r.meta.name);
+                    }
+                }
+            }
+            Message::PayloadStartExtract => {
+                if self.payload.extracting {
+                    return Task::none();
+                }
+                let Some(info) = self.payload.info.clone() else {
+                    return Task::none();
+                };
+                let selected_names: Vec<String> = self
+                    .payload
+                    .rows
+                    .iter()
+                    .filter(|r| r.selected)
+                    .map(|r| r.meta.name.clone())
+                    .collect();
+                if selected_names.is_empty() {
+                    self.payload.inspect_error = Some("请至少勾选一个要提取的分区".into());
+                    return Task::none();
+                }
+                let out_dir = PathBuf::from(self.payload.output_dir.trim());
+                if out_dir.as_os_str().is_empty() {
+                    self.payload.inspect_error = Some("请先设置镜像输出目录".into());
+                    return Task::none();
+                }
+                let Some(shared) = SHARED.get() else {
+                    return Task::none();
+                };
+
+                for r in &mut self.payload.rows {
+                    r.status = if r.selected {
+                        PayloadPartitionStatus::Queued
+                    } else {
+                        PayloadPartitionStatus::Idle
+                    };
+                }
+                self.payload.extracting = true;
+                self.payload.cancelling = false;
+                self.payload.last_cancelled = false;
+                self.payload.inspect_error = None;
+
+                let cancel = CancellationToken::new();
+                self.payload_cancel = Some(cancel.clone());
+                let events_tx = shared.payload_tx.clone();
+                let concurrency = self.payload.concurrency;
+                let verify_sha256 = self.payload.verify_sha256;
+
+                return Task::future(async move {
+                    extract_partitions(
+                        info,
+                        selected_names,
+                        out_dir,
+                        concurrency,
+                        verify_sha256,
+                        cancel,
+                        events_tx,
+                    )
+                    .await;
+                })
+                .discard();
+            }
+            Message::PayloadCancelExtract => {
+                if let Some(cancel) = self.payload_cancel.take() {
+                    cancel.cancel();
+                }
+                self.payload.cancelling = true;
+            }
+            Message::PayloadExtractEventReceived(ev) => match ev {
+                PayloadExtractEvent::PartitionStarted {
+                    name,
+                    total_ops,
+                    total_download_bytes,
+                } => {
+                    if let Some(row) = self.payload.rows.iter_mut().find(|r| r.meta.name == name) {
+                        row.status = PayloadPartitionStatus::Extracting {
+                            done_ops: 0,
+                            total_ops,
+                            bytes_fetched: 0,
+                            total_download_bytes,
+                            speed_bps: 0,
+                        };
+                    }
+                }
+                PayloadExtractEvent::PartitionProgress {
+                    name,
+                    done_ops,
+                    total_ops,
+                    bytes_fetched,
+                    total_download_bytes,
+                    speed_bps,
+                } => {
+                    if let Some(row) = self.payload.rows.iter_mut().find(|r| r.meta.name == name) {
+                        row.status = PayloadPartitionStatus::Extracting {
+                            done_ops,
+                            total_ops,
+                            bytes_fetched,
+                            total_download_bytes,
+                            speed_bps,
+                        };
+                    }
+                }
+                PayloadExtractEvent::PartitionVerifying { name } => {
+                    if let Some(row) = self.payload.rows.iter_mut().find(|r| r.meta.name == name) {
+                        row.status = PayloadPartitionStatus::Verifying;
+                    }
+                }
+                PayloadExtractEvent::PartitionFinished {
+                    name,
+                    output_path,
+                    verified,
+                    elapsed_ms,
+                } => {
+                    if let Some(row) = self.payload.rows.iter_mut().find(|r| r.meta.name == name) {
+                        row.status = PayloadPartitionStatus::Done {
+                            output_path,
+                            verified,
+                            elapsed_ms,
+                        };
+                    }
+                }
+                PayloadExtractEvent::PartitionFailed { name, error } => {
+                    if let Some(row) = self.payload.rows.iter_mut().find(|r| r.meta.name == name) {
+                        row.status = PayloadPartitionStatus::Failed(error);
+                    }
+                }
+                PayloadExtractEvent::AllFinished { cancelled, .. } => {
+                    self.payload.extracting = false;
+                    self.payload.cancelling = false;
+                    self.payload.last_cancelled = cancelled;
+                    self.payload_cancel = None;
+                    if cancelled {
+                        for r in &mut self.payload.rows {
+                            if matches!(
+                                r.status,
+                                PayloadPartitionStatus::Queued
+                                    | PayloadPartitionStatus::Extracting { .. }
+                                    | PayloadPartitionStatus::Verifying
+                            ) {
+                                r.status = PayloadPartitionStatus::Idle;
+                            }
+                        }
+                    }
+                }
+            },
+            Message::PayloadRevealOutputFile(path) => {
+                reveal_in_explorer(&path);
+            }
+            Message::OpenRomInspector {
+                source,
+                headers,
+                output_dir,
+            } => {
+                let mut tasks: Vec<Task<Message>> = Vec::new();
+                // Close New Task modal or Capture popup if triggered from there
+                self.modal.open = false;
+                if let Some(cap) = self.capture_popup.take()
+                    && let Some(win_id) = cap.window_id
+                {
+                    tasks.push(window::close(win_id));
+                }
+                if let Some(hwnd) = self.window_hwnd {
+                    show_window_native(hwnd);
+                }
+                if let Some(main_id) = self.window_id {
+                    tasks.push(window::gain_focus(main_id));
+                }
+
+                self.active_nav = NavSection::PayloadDumper;
+                self.payload.source_input = source;
+                self.payload.custom_headers = headers;
+                if let Some(dir) = output_dir
+                    && !dir.trim().is_empty()
+                {
+                    self.payload.output_dir = dir;
+                }
+                self.payload.inspect_error = None;
+                self.payload.last_cancelled = false;
+                tasks.push(self.update(Message::PayloadInspect));
+                return Task::batch(tasks);
+            }
+
             // Plugins workspace
             Message::ReloadPlugins => {
                 let mgr = Arc::clone(&self.manager);
@@ -5660,6 +6094,9 @@ impl SiphonApp {
             InputTarget::RssExclude => &self.rss_draft.exclude_filter,
             InputTarget::RssSaveDir => &self.rss_draft.save_dir,
             InputTarget::RssSearch => &self.rss_search,
+            InputTarget::PayloadSource => &self.payload.source_input,
+            InputTarget::PayloadOutputDir => &self.payload.output_dir,
+            InputTarget::PayloadSearch => &self.payload.search,
         }
     }
 
@@ -5771,6 +6208,12 @@ impl SiphonApp {
             InputTarget::RssExclude => self.rss_draft.exclude_filter = val,
             InputTarget::RssSaveDir => self.rss_draft.save_dir = val,
             InputTarget::RssSearch => self.rss_search = val,
+            InputTarget::PayloadSource => {
+                self.payload.source_input = val;
+                self.payload.inspect_error = None;
+            }
+            InputTarget::PayloadOutputDir => self.payload.output_dir = val,
+            InputTarget::PayloadSearch => self.payload.search = val,
         }
     }
 
@@ -5799,6 +6242,7 @@ impl SiphonApp {
                 | InputTarget::SniffPageUrl
                 | InputTarget::P2pSourceInput
                 | InputTarget::P2pEd2kInput
+                | InputTarget::PayloadSource
         );
         let low = cleaned.to_ascii_lowercase();
         let pasted_is_url = low.starts_with("http://")
@@ -5822,6 +6266,7 @@ impl SiphonApp {
                 InputTarget::SniffPageUrl => return self.update(Message::SniffFetchPageUrl),
                 InputTarget::P2pSourceInput => return self.update(Message::P2pInspectTorrent),
                 InputTarget::P2pEd2kInput => return self.update(Message::P2pParseEd2kInput),
+                InputTarget::PayloadSource => return self.update(Message::PayloadInspect),
                 _ => {}
             }
         }
@@ -5836,6 +6281,9 @@ impl SiphonApp {
             }
             InputTarget::P2pEd2kInput => {
                 operation::focus(views::p2p_select_popup::p2p_ed2k_input_id())
+            }
+            InputTarget::PayloadSource => {
+                operation::focus(views::payload_view::payload_source_input_id())
             }
             _ => Task::none(),
         }
@@ -5899,6 +6347,12 @@ impl SiphonApp {
         } else if target == InputTarget::P2pEd2kInput {
             items = items.push(item(
                 "粘贴并提取 eD2k",
+                "",
+                Some(Message::ContextPasteAndGo(target)),
+            ));
+        } else if target == InputTarget::PayloadSource {
+            items = items.push(item(
+                "粘贴并解析分区",
                 "",
                 Some(Message::ContextPasteAndGo(target)),
             ));
@@ -6051,7 +6505,9 @@ impl SiphonApp {
             Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(id, size)),
             Event::Window(window::Event::Focused) => Some(Message::WindowFocused(id)),
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                Some(Message::CursorMoved(id, position))
+                // Record cursor position off-message so mouse motion never triggers full UI redraws.
+                record_cursor_pos(id, position);
+                None
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
@@ -6197,6 +6653,7 @@ impl SiphonApp {
             self.global_speed_bps,
             self.active_count,
             self.config.rss.feeds.len(),
+            self.payload.active_partition_count(),
             &self.bt_session_status,
             self.bt_port_report.as_ref(),
             self.bt_checking_port,
@@ -6246,6 +6703,7 @@ impl SiphonApp {
                 self.toast.as_deref(),
                 palette,
             ),
+            NavSection::PayloadDumper => views::payload_view::view(&self.payload, palette),
             NavSection::Scheduler => views::scheduler_view::view(
                 &self.config.schedule,
                 &self.sched_speed_kbps_input,
@@ -6543,6 +7001,7 @@ fn runtime_event_stream() -> impl iced::futures::Stream<Item = Message> {
         let mut clip_rx = shared.clip_rx.lock().expect("clip_rx lock").take();
         let mut hook_rx = shared.hook_rx.lock().expect("hook_rx lock").take();
         let mut drop_rx = shared.drop_rx.lock().expect("drop_rx lock").take();
+        let mut payload_rx = shared.payload_rx.lock().expect("payload_rx lock").take();
 
         // Start Named Pipe IPC server & local HTTP browser capture bridge inside Iced's Tokio runtime
         let (ipc_tx, mut ipc_rx) = mpsc::unbounded_channel();
@@ -6589,6 +7048,8 @@ fn runtime_event_stream() -> impl iced::futures::Stream<Item = Message> {
         let mut speed_ticker = tokio::time::interval(std::time::Duration::from_millis(500));
         let mut bt_status_ticker = tokio::time::interval(std::time::Duration::from_secs(1));
         let mut sched_ticker = tokio::time::interval(std::time::Duration::from_secs(10));
+        let mut last_speed_tick: Option<(u64, usize)> = None;
+        let mut last_bt_snap: Option<BtSessionStatusSnapshot> = None;
 
         loop {
             tokio::select! {
@@ -6652,6 +7113,14 @@ fn runtime_event_stream() -> impl iced::futures::Stream<Item = Message> {
                 } => {
                     let _ = output.send(Message::DropEvent(drop_ev)).await;
                 }
+                Some(payload_ev) = async {
+                    match payload_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let _ = output.send(Message::PayloadExtractEventReceived(payload_ev)).await;
+                }
                 _ = speed_ticker.tick() => {
                     let tasks = mgr.list_tasks().await;
                     let mut total_speed_bps = 0u64;
@@ -6662,15 +7131,22 @@ fn runtime_event_stream() -> impl iced::futures::Stream<Item = Message> {
                             total_speed_bps = total_speed_bps.saturating_add(t.speed_bps);
                         }
                     }
-                    let _ = output.send(Message::EngineEvent(TaskEvent::GlobalSpeedTick {
-                        total_speed_bps,
-                        active_count,
-                    })).await;
+                    let current = (total_speed_bps, active_count);
+                    if active_count > 0 || last_speed_tick != Some(current) {
+                        last_speed_tick = Some(current);
+                        let _ = output.send(Message::EngineEvent(TaskEvent::GlobalSpeedTick {
+                            total_speed_bps,
+                            active_count,
+                        })).await;
+                    }
                 }
                 _ = bt_status_ticker.tick() => {
                     let cfg = mgr.config().await;
                     let snap = bt_engine_stream.live_session_status(&cfg.bt).await;
-                    let _ = output.send(Message::BtSessionStatusUpdated(snap)).await;
+                    if last_bt_snap.as_ref() != Some(&snap) {
+                        last_bt_snap = Some(snap.clone());
+                        let _ = output.send(Message::BtSessionStatusUpdated(snap)).await;
+                    }
                 }
                 _ = sched_ticker.tick() => {
                     let _ = output.send(Message::SchedulerTick).await;
@@ -6737,7 +7213,6 @@ pub fn run_gui(start_minimized: bool) -> iced::Result {
         .theme(SiphonApp::theme)
         .style(SiphonApp::app_style)
         .subscription(SiphonApp::subscription)
-        .font(include_bytes!("../assets/fonts/MiSans-Medium.otf").as_slice())
         .font(include_bytes!("../assets/fonts/MiSans-Demibold.otf").as_slice())
         .font(include_bytes!("../assets/fonts/MiSans-Semibold.otf").as_slice())
         .default_font(FONT_REGULAR)

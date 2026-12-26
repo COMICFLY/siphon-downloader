@@ -69,6 +69,9 @@ impl Strings {
     pub fn rss(&self) -> &'static str {
         self.t("RSS 订阅", "RSS Feeds")
     }
+    pub fn payload_dumper(&self) -> &'static str {
+        self.t("ROM / Payload", "ROM / Payload")
+    }
     pub fn plugins(&self) -> &'static str {
         self.t("插件扩展", "Plugins")
     }

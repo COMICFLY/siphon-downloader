@@ -663,10 +663,10 @@ pub fn view<'a>(
         .push(form_card)
         .push(
             row![feeds_pane, items_pane]
-                .spacing(14)
+                .spacing(16)
                 .height(Length::Fill),
         )
-        .padding([22, 28])
+        .padding([24, 28])
         .height(Length::Fill);
 
     container(page_col)

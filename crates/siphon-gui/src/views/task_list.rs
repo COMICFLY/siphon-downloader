@@ -593,17 +593,17 @@ pub fn view<'a>(
         }
         right_sort_row = right_sort_row.push(sort_cluster);
 
-        let filter_sort_bar = container(
+        let filter_sort_bar = column![
             row![left_filter_rail, space::horizontal(), right_sort_row]
-                .spacing(10)
+                .spacing(12)
                 .align_y(Alignment::Center),
-        )
-        .padding([7, 10])
-        .width(Length::Fill)
-        .style(panel_style(palette.bg_card, Some(palette.hairline), 9.0));
+            rule::horizontal(1).style(hairline_rule_style(palette)),
+        ]
+        .spacing(12)
+        .width(Length::Fill);
 
         content_col = content_col.push(container(filter_sort_bar).padding([0, 28]));
-        content_col = content_col.push(space::vertical().height(10));
+        content_col = content_col.push(space::vertical().height(12));
     }
 
     // Non-intrusive clipboard link banner
@@ -955,26 +955,6 @@ fn task_row<'a>(
         ),
         None => format_bytes(task.downloaded_bytes),
     };
-
-    // Siphon signature 3px left accent indicator when selected or actively transferring
-    let left_tick = container(space())
-        .width(Length::Fixed(3.0))
-        .height(Length::Fixed(if density == ListDensity::Compact {
-            24.0
-        } else {
-            34.0
-        }))
-        .style(panel_style(
-            if selected || task.status == TaskStatus::Downloading {
-                palette.accent
-            } else if task.status == TaskStatus::Seeding {
-                palette.ok
-            } else {
-                Color::TRANSPARENT
-            },
-            None,
-            2.0,
-        ));
 
     let badge_dim = if density == ListDensity::Compact {
         30.0
@@ -1379,12 +1359,11 @@ fn task_row<'a>(
         // at full card width so wide seeding action buttons never touch or overlap the progress bar.
         let top_section = if density == ListDensity::Compact {
             row![
-                left_tick,
                 cat_badge,
                 container(title_line).width(Length::Fill).clip(true),
                 row_actions,
             ]
-            .spacing(10)
+            .spacing(12)
             .width(Length::Fill)
             .align_y(Alignment::Center)
         } else {
@@ -1392,12 +1371,11 @@ fn task_row<'a>(
                 container(meta_row).width(Length::Fill).clip(true),
                 row_actions,
             ]
-            .spacing(10)
+            .spacing(12)
             .width(Length::Fill)
             .align_y(Alignment::Center);
 
             row![
-                left_tick,
                 cat_badge,
                 column![title_line, meta_and_actions]
                     .spacing(6)
@@ -1422,7 +1400,6 @@ fn task_row<'a>(
         };
 
         row![
-            left_tick,
             cat_badge,
             container(center_col).width(Length::Fill).clip(true),
             row_actions,
@@ -1436,16 +1413,16 @@ fn task_row<'a>(
     let pad = if density == ListDensity::Compact {
         iced::Padding {
             top: 8.0,
-            right: 12.0,
+            right: 14.0,
             bottom: 8.0,
-            left: 6.0,
+            left: 12.0,
         }
     } else {
         iced::Padding {
             top: 12.0,
-            right: 14.0,
+            right: 16.0,
             bottom: 12.0,
-            left: 6.0,
+            left: 14.0,
         }
     };
 

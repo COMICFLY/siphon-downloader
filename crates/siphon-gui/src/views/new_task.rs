@@ -7,6 +7,7 @@ use crate::theme::{
 use iced::widget::{button, column, container, mouse_area, row, slider, space, text, text_input};
 use iced::{Alignment, Element, Length};
 use siphon_core::{expand_batch_input, format_bytes};
+use std::path::PathBuf;
 
 pub fn modal_url_id() -> iced::widget::Id {
     iced::widget::Id::new("siphon-modal-url")
@@ -452,6 +453,53 @@ pub fn view<'a>(modal: &'a NewTaskModalState, palette: SiphonPalette) -> Element
         ]
         .spacing(5);
 
+        let is_rom_pkg = !modal.url.trim().is_empty()
+            && (siphon_payload::is_rom_candidate_url_or_name(&modal.url)
+                || siphon_payload::is_rom_candidate_url_or_name(&modal.filename)
+                || modal
+                    .preview
+                    .as_ref()
+                    .is_some_and(|p| siphon_payload::is_rom_candidate_url_or_name(&p.metadata.filename)));
+
+        let rom_hint: Option<Element<'a, Message>> = if is_rom_pkg {
+            let src_url = modal.url.trim().to_string();
+            let out_dir = (!modal.save_dir.trim().is_empty())
+                .then(|| PathBuf::from(modal.save_dir.trim()).join("rom_images").to_string_lossy().to_string());
+            Some(
+                container(
+                    row![
+                        icon(IconKind::Firmware, 14.0, palette.accent),
+                        text("检测到 ZIP / ROM 包，可按需选择下载包内镜像，无需下载整包")
+                            .size(12)
+                            .font(FONT_REGULAR)
+                            .color(palette.text_secondary)
+                            .width(Length::Fill),
+                        button(
+                            text("选择性提取镜像")
+                                .size(12)
+                                .font(FONT_MEDIUM)
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding([5, 10])
+                        .style(outline_btn_style(palette))
+                        .on_press(Message::OpenRomInspector {
+                            source: src_url,
+                            headers: std::collections::BTreeMap::new(),
+                            output_dir: out_dir,
+                        }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([8, 12])
+                .style(panel_style(palette.accent_soft, Some(palette.hairline), 8.0))
+                .into(),
+            )
+        } else {
+            None
+        };
+
         let can_submit = !modal.url.trim().is_empty();
         let footer = row![
             button(text("取消").size(13).font(FONT_REGULAR))
@@ -482,9 +530,11 @@ pub fn view<'a>(modal: &'a NewTaskModalState, palette: SiphonPalette) -> Element
             .push(filename_field)
             .push(dir_field)
             .push(tuning_row)
-            .push(hash_field)
-            .push(space::vertical().height(4))
-            .push(footer);
+            .push(hash_field);
+        if let Some(hint) = rom_hint {
+            form = form.push(hint);
+        }
+        form = form.push(space::vertical().height(4)).push(footer);
     }
 
     let card = container(form)

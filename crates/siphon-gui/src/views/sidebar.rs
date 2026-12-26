@@ -17,6 +17,7 @@ pub fn view<'a>(
     global_speed_bps: u64,
     active_count: usize,
     rss_feed_count: usize,
+    payload_active_count: usize,
     bt_status: &'a BtSessionStatusSnapshot,
     bt_port_report: Option<&'a BtPortCheckReport>,
     bt_checking_port: bool,
@@ -77,6 +78,7 @@ pub fn view<'a>(
             text(label)
                 .size(14)
                 .font(if selected { FONT_MEDIUM } else { FONT_REGULAR })
+                .wrapping(text::Wrapping::None)
                 .color(if selected {
                     palette.text_primary
                 } else {
@@ -126,7 +128,7 @@ pub fn view<'a>(
         .padding(iced::Padding {
             top: 0.0,
             right: 0.0,
-            bottom: 3.0,
+            bottom: 6.0,
             left: 12.0,
         })
     };
@@ -279,9 +281,9 @@ pub fn view<'a>(
             IconKind::Paused,
             Some(paused_count),
         ),
-        space::vertical().height(14),
+        space::vertical().height(20),
         cat_col,
-        space::vertical().height(14),
+        space::vertical().height(20),
         section_label(strings.nav_protocols()),
         nav_item(
             NavSection::BitTorrent,
@@ -290,7 +292,7 @@ pub fn view<'a>(
             None,
         ),
         nav_item(NavSection::Ed2k, strings.ed2k(), IconKind::Server, None),
-        space::vertical().height(14),
+        space::vertical().height(20),
         section_label(strings.nav_workspace()),
         nav_item(
             NavSection::Rss,
@@ -298,6 +300,16 @@ pub fn view<'a>(
             IconKind::Rss,
             if rss_feed_count > 0 {
                 Some(rss_feed_count)
+            } else {
+                None
+            },
+        ),
+        nav_item(
+            NavSection::PayloadDumper,
+            strings.payload_dumper(),
+            IconKind::Firmware,
+            if payload_active_count > 0 {
+                Some(payload_active_count)
             } else {
                 None
             },

@@ -66,7 +66,8 @@ pub fn view<'a>(
                     "Go"
                 })
                 .size(12)
-                .font(FONT_MEDIUM),
+                .font(FONT_MEDIUM)
+                .wrapping(text::Wrapping::None),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
@@ -213,11 +214,11 @@ pub fn view<'a>(
         main_header_bay,
     ]
     .width(Length::Fill)
-    .height(Length::Fixed(52.0));
+    .height(Length::Fixed(56.0));
 
     container(bar)
         .width(Length::Fill)
-        .height(Length::Fixed(52.0))
+        .height(Length::Fixed(56.0))
         .style(panel_style(palette.bg_chrome, None, 0.0))
         .into()
 }

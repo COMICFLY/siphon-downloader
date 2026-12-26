@@ -97,7 +97,7 @@ pub enum BtPortLight {
 }
 
 /// Real-time snapshot of the shared BitTorrent session, DHT tables, and connection counters.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BtSessionStatusSnapshot {
     pub enabled: bool,
     pub seed_after_complete: bool,

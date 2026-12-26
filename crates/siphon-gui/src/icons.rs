@@ -1,10 +1,12 @@
 use iced::widget::svg;
 use iced::{Color, Length};
 use siphon_core::FileCategory;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy)]
+#[repr(usize)]
 pub enum IconKind {
-    Brand,
+    Brand = 0,
     AllTasks,
     Downloading,
     Completed,
@@ -40,6 +42,7 @@ pub enum IconKind {
     Magnet,
     Server,
     Rss,
+    Firmware,
 }
 
 impl IconKind {
@@ -82,7 +85,7 @@ impl IconKind {
             Self::Sun => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><circle cx="12" cy="12" r="3.8"/><path d="M12 2.5v2"/><path d="M12 19.5v2"/><path d="M5.3 5.3l1.4 1.4"/><path d="M17.3 17.3l1.4 1.4"/><path d="M2.5 12h2"/><path d="M19.5 12h2"/><path d="M5.3 18.7l1.4-1.4"/><path d="M17.3 6.7l1.4-1.4"/></svg>"##,
             Self::Moon => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 13A8.5 8.5 0 1 1 11 3.5 6.8 6.8 0 0 0 20.5 13z"/></svg>"##,
             Self::Close => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.5 6.5l11 11"/><path d="M17.5 6.5l-11 11"/></svg>"##,
-            Self::Minimize => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 11.2H19V13.2H5Z" fill="#FFFFFF"/></svg>"##,
+            Self::Minimize => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5.5 12h13"/></svg>"##,
             Self::Maximize => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5.5" y="5.5" width="13" height="13" rx="1.6"/></svg>"##,
             Self::Search => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>"##,
             Self::Bolt => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2.5 4.5 14 12 14 11 21.5 19.5 10 12 10 13 2.5"/></svg>"##,
@@ -93,12 +96,66 @@ impl IconKind {
             Self::Magnet => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.5v8a6 6 0 0 0 12 0v-8"/><path d="M6 8.5h4v4a2 2 0 0 0 4 0v-4h4"/><path d="M6 4.5h4v4H6z"/><path d="M14 4.5h4v4h-4z"/></svg>"##,
             Self::Server => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="6.5" rx="2"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="2"/><circle cx="7.5" cy="7.25" r="0.8" fill="currentColor"/><circle cx="7.5" cy="16.75" r="0.8" fill="currentColor"/><path d="M11.5 7.25h5"/><path d="M11.5 16.75h5"/></svg>"##,
             Self::Rss => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 11.5a8 8 0 0 1 8 8"/><path d="M4.5 4.5a15 15 0 0 1 15 15"/><circle cx="5.5" cy="18.5" r="1.4" fill="currentColor"/></svg>"##,
+            Self::Firmware => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 3v3"/><path d="M15 3v3"/><path d="M9 18v3"/><path d="M15 18v3"/><path d="M3 9h3"/><path d="M3 15h3"/><path d="M18 9h3"/><path d="M18 15h3"/></svg>"##,
         }
     }
 }
 
+impl IconKind {
+    const ALL: [Self; 37] = [
+        Self::Brand,
+        Self::AllTasks,
+        Self::Downloading,
+        Self::Completed,
+        Self::Paused,
+        Self::Video,
+        Self::Archive,
+        Self::Software,
+        Self::Document,
+        Self::DiskImage,
+        Self::Other,
+        Self::Rules,
+        Self::Plugins,
+        Self::Settings,
+        Self::Plus,
+        Self::Play,
+        Self::Pause,
+        Self::Folder,
+        Self::Edit,
+        Self::Trash,
+        Self::Link,
+        Self::Refresh,
+        Self::Sun,
+        Self::Moon,
+        Self::Close,
+        Self::Minimize,
+        Self::Maximize,
+        Self::Search,
+        Self::Bolt,
+        Self::Info,
+        Self::ExternalLink,
+        Self::Clock,
+        Self::Layers,
+        Self::Magnet,
+        Self::Server,
+        Self::Rss,
+        Self::Firmware,
+    ];
+
+    fn cached_handle(self) -> svg::Handle {
+        static CACHE: OnceLock<Vec<svg::Handle>> = OnceLock::new();
+        let handles = CACHE.get_or_init(|| {
+            Self::ALL
+                .iter()
+                .map(|k| svg::Handle::from_memory(k.svg_bytes()))
+                .collect()
+        });
+        handles[self as usize].clone()
+    }
+}
+
 pub fn icon(kind: IconKind, size: f32, color: Color) -> svg::Svg<'static> {
-    svg(svg::Handle::from_memory(kind.svg_bytes()))
+    svg(kind.cached_handle())
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(move |_, _| svg::Style { color: Some(color) })
